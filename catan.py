@@ -1,0 +1,214 @@
+import os,json,random,math,time,secrets,threading
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+R=['wood','brick','sheep','wheat','ore']
+C=['#e95848','#4db3ff','#f4bd45','#f4f4ed']
+ROOMS={}; LOCK=threading.RLock()
+COST={'road':{'wood':1,'brick':1},'settle':{'wood':1,'brick':1,'sheep':1,'wheat':1},'city':{'wheat':2,'ore':3},'dev':{'sheep':1,'wheat':1,'ore':1}}
+def ck(x,m='Недопустимое действие'):
+ if not x:raise ValueError(m)
+def board():
+ types=['wood']*4+['brick']*3+['sheep']*4+['wheat']*4+['ore']*3+['desert'];random.shuffle(types)
+ nums=[2,3,3,4,4,5,5,6,6,8,8,9,9,10,10,11,11,12];random.shuffle(nums)
+ t=[];v=[];e=[];vm={};em={}
+ for q in range(-2,3):
+  for r in range(-2,3):
+   if abs(q+r)>2:continue
+   x=350+math.sqrt(3)*57*(q+r/2);y=295+85.5*r;res=types.pop();h={'x':x,'y':y,'res':res,'n':0 if res=='desert' else nums.pop(),'v':[]}
+   for k in range(6):
+    a=math.radians(30+60*k);xx=x+57*math.cos(a);yy=y+57*math.sin(a);key=(round(xx,3),round(yy,3))
+    if key not in vm:vm[key]=len(v);v.append({'x':xx,'y':yy,'p':None,'level':0,'tiles':[]})
+    j=vm[key];h['v'].append(j);v[j]['tiles'].append(len(t))
+   for k in range(6):
+    a,b=sorted((h['v'][k],h['v'][(k+1)%6]))
+    if (a,b) not in em:em[a,b]=len(e);e.append({'a':a,'b':b,'p':None,'count':0})
+    e[em[a,b]]['count']+=1
+   t.append(h)
+ coast=[x for x in e if x['count']==1];coast.sort(key=lambda x:math.atan2((v[x['a']]['y']+v[x['b']]['y'])/2-295,(v[x['a']]['x']+v[x['b']]['x'])/2-350))
+ ps=['any']*4+R[:];random.shuffle(ps);ports=[{'a':coast[i*3]['a'],'b':coast[i*3]['b'],'res':ps[i]} for i in range(9)]
+ deck=['knight']*14+['vp']*5+['roads']*2+['plenty']*2+['monopoly']*2;random.shuffle(deck)
+ return dict(tiles=t,vs=v,es=e,ports=ports,players=[],phase='lobby',turn=0,setup=0,anchor=None,dice=[],log=[],chat=[],offers=[],robber=next(i for i,x in enumerate(t) if x['res']=='desert'),bank=dict.fromkeys(R,19),deck=deck,longest=None,army=None,winner=None,discard={},free=0,played=False)
+def player(n,i):return dict(name=n,token=secrets.token_urlsafe(24),color=C[i],hand=dict.fromkeys(R,0),dev=[],newdev=[],knights=0,seen=time.time())
+def log(g,s):g['log']=(g['log']+[s])[-60:]
+def adj(g,j):return [e['b'] if e['a']==j else e['a'] for e in g['es'] if j in (e['a'],e['b'])]
+def connected(g,i,j):
+ p=g['vs'][j]['p'];return p==i or (p is None and any(e['p']==i and j in (e['a'],e['b']) for e in g['es']))
+def sv(g,i,j,s=False):return g['vs'][j]['p'] is None and all(g['vs'][a]['p'] is None for a in adj(g,j)) and (s or connected(g,i,j))
+def er(g,i,j,s=False):
+ e=g['es'][j];return e['p'] is None and (g['anchor'] in (e['a'],e['b']) if s else any(connected(g,i,k) for k in (e['a'],e['b'])))
+def pay(g,p,c):
+ ck(all(p['hand'][r]>=n for r,n in c.items()),'Недостаточно ресурсов')
+ for r,n in c.items():p['hand'][r]-=n;g['bank'][r]+=n
+def gain(g,p,r,n):
+ n=min(n,g['bank'][r]);p['hand'][r]+=n;g['bank'][r]-=n
+def length(g,i):
+ ed={j:e for j,e in enumerate(g['es']) if e['p']==i}
+ def walk(v,used):
+  if used and g['vs'][v]['p'] not in (None,i):return 0
+  return max([0]+[1+walk(e['b'] if e['a']==v else e['a'],used|{j}) for j,e in ed.items() if j not in used and v in (e['a'],e['b'])])
+ return max([0]+[walk(v,set()) for e in ed.values() for v in (e['a'],e['b'])])
+def points(g,i,private=False):
+ p=g['players'][i];return sum(v['level'] for v in g['vs'] if v['p']==i)+2*(g['longest']==i)+2*(g['army']==i)+(p['dev'].count('vp')+p['newdev'].count('vp') if private else 0)
+def refresh(g):
+ for key,vals,limit in [('longest',[length(g,i) for i in range(len(g['players']))],5),('army',[p['knights'] for p in g['players']],3)]:
+  m=max(vals);leaders=[i for i,n in enumerate(vals) if n==m];g[key]=None if m<limit else g[key] if g[key] in leaders else leaders[0] if len(leaders)==1 else None
+ if g['phase'] not in ('lobby','setupsettle','setuproad','end') and points(g,g['turn'],True)>=10:g['winner']=g['turn'];g['phase']='end'
+def move(g,i,d):
+ p=g['players'][i];a=d.get('action');ph=g['phase'];me=g['turn']==i
+ def idx(key,arr):
+  j=d.get(key);ck(type(j)==int and 0<=j<len(arr));return j
+ def normal():ck(me and ph=='build','Сначала бросьте кубики')
+ if a=='chat':
+  s=str(d.get('text','')).strip()[:250];ck(s);g['chat']=(g['chat']+[[p['name'],s]])[-40:];return
+ if a=='start':
+  ck(i==0 and ph=='lobby' and 3<=len(g['players'])<=4,'Нужно 3–4 игрока');g['phase']='setupsettle';return
+ if a=='discard':
+  ck(ph=='discard' and str(i) in g['discard']);c=d.get('cards',{});ck(isinstance(c,dict) and set(c)<=set(R) and all(type(n)==int and n>=0 for n in c.values()) and sum(c.values())==g['discard'][str(i)],'Неверное количество');pay(g,p,c);del g['discard'][str(i)]
+  if not g['discard']:g['phase']='robber'
+  return
+ if a=='accept':
+  ck(ph=='build');o=next((x for x in g['offers'] if x['id']==d.get('id')),None);ck(o and o['p']!=i);u=g['players'][o['p']];ck(all(u['hand'][r]>=n for r,n in o['give'].items()) and all(p['hand'][r]>=n for r,n in o['want'].items()),'Недостаточно ресурсов')
+  for r,n in o['give'].items():u['hand'][r]-=n;p['hand'][r]+=n
+  for r,n in o['want'].items():p['hand'][r]-=n;u['hand'][r]+=n
+  g['offers']=[];log(g,p['name']+' обменивается с '+u['name']);return
+ ck(me,'Ход другого игрока')
+ if a=='settle':
+  j=idx('v',g['vs']);s=ph=='setupsettle';ck((s or ph=='build') and sv(g,i,j,s) and sum(v['p']==i and v['level']==1 for v in g['vs'])<5,'Нельзя строить здесь')
+  if not s:pay(g,p,COST[a])
+  g['vs'][j].update(p=i,level=1);log(g,p['name']+' строит поселение')
+  if s:
+   if g['setup']>=len(g['players']):
+    for t in g['vs'][j]['tiles']:
+     r=g['tiles'][t]['res']
+     if r in R:gain(g,p,r,1)
+   g['anchor']=j;g['phase']='setuproad'
+ elif a=='road':
+  j=idx('e',g['es']);s=ph=='setuproad';ck((s or ph=='build') and er(g,i,j,s) and sum(e['p']==i for e in g['es'])<15,'Нельзя строить здесь')
+  if not s:
+   if g['free']:g['free']-=1
+   else:pay(g,p,COST[a])
+  g['es'][j]['p']=i;log(g,p['name']+' строит дорогу')
+  if s:
+   g['setup']+=1;n=len(g['players']);g['anchor']=None
+   if g['setup']==2*n:g['turn']=0;g['phase']='roll'
+   else:g['turn']=g['setup'] if g['setup']<n else 2*n-1-g['setup'];g['phase']='setupsettle'
+ elif a=='city':
+  normal();j=idx('v',g['vs']);ck(g['vs'][j]['p']==i and g['vs'][j]['level']==1 and sum(v['p']==i and v['level']==2 for v in g['vs'])<4);pay(g,p,COST[a]);g['vs'][j]['level']=2
+ elif a=='roll':
+  ck(ph=='roll');g['dice']=[random.randint(1,6),random.randint(1,6)];n=sum(g['dice']);log(g,p['name']+' бросает '+str(n))
+  if n==7:
+   g['discard']={str(j):sum(u['hand'].values())//2 for j,u in enumerate(g['players']) if sum(u['hand'].values())>7};g['phase']='discard' if g['discard'] else 'robber';g['resume']='build'
+  else:
+   demand={r:dict.fromkeys(range(len(g['players'])),0) for r in R}
+   for k,t in enumerate(g['tiles']):
+    if t['n']==n and k!=g['robber']:
+     for j in t['v']:
+      v=g['vs'][j]
+      if v['p'] is not None:demand[t['res']][v['p']]+=v['level']
+   for r,dd in demand.items():
+    if sum(dd.values())<=g['bank'][r] or sum(n>0 for n in dd.values())==1:
+     for j,n in dd.items():gain(g,g['players'][j],r,n)
+   g['phase']='build'
+ elif a=='robber':
+  ck(ph=='robber');j=idx('tile',g['tiles']);ck(j!=g['robber']);g['robber']=j;g['targets']=sorted({g['vs'][v]['p'] for v in g['tiles'][j]['v'] if g['vs'][v]['p'] not in (None,i) and sum(g['players'][g['vs'][v]['p']]['hand'].values())});g['phase']='steal' if g['targets'] else g.get('resume','build')
+ elif a=='steal':
+  j=d.get('target');ck(ph=='steal' and j in g.get('targets',[]));u=g['players'][j];r=random.choice([r for r in R for _ in range(u['hand'][r])]);u['hand'][r]-=1;p['hand'][r]+=1;g['phase']=g.get('resume','build')
+ elif a in ('bank','offer'):
+  normal();r=d.get('give');w=d.get('want');ck(r in R and w in R and r!=w)
+  if a=='bank':
+   ck(g['bank'][w]>0,'Банк пуст');rate=4
+   for port in g['ports']:
+    if any(g['vs'][v]['p']==i for v in (port['a'],port['b'])):rate=min(rate,3 if port['res']=='any' else 2 if port['res']==r else 4)
+   pay(g,p,{r:rate});gain(g,p,w,1)
+  else:
+   x=d.get('x');y=d.get('y');ck(type(x)==int and type(y)==int and 1<=x<=19 and 1<=y<=19 and p['hand'][r]>=x);g['offers']=[dict(id=secrets.token_hex(4),p=i,give={r:x},want={w:y})]
+ elif a=='dev':
+  normal();ck(g['deck'],'Карты закончились');pay(g,p,COST[a]);p['newdev'].append(g['deck'].pop())
+ elif a=='play':
+  card=d.get('card');r=d.get('r');w=d.get('w');ck(ph in ('roll','build') and not g['played'] and card in p['dev'] and card!='vp')
+  if card=='plenty':ck(r in R and w in R and g['bank'][r]>=1+(r==w) and g['bank'][w]>=1)
+  if card=='monopoly':ck(r in R)
+  if card=='roads':ck(ph=='build')
+  p['dev'].remove(card);g['played']=True
+  if card=='knight':p['knights']+=1;g['resume']=ph;g['phase']='robber'
+  if card=='roads':g['free']=2
+  if card=='plenty':gain(g,p,r,1);gain(g,p,w,1)
+  if card=='monopoly':
+   for j,u in enumerate(g['players']):
+    if j!=i:p['hand'][r]+=u['hand'][r];u['hand'][r]=0
+ elif a=='end':
+  normal();p['dev']+=p['newdev'];p['newdev']=[];g['turn']=(i+1)%len(g['players']);g['phase']='roll';g['dice']=[];g['offers']=[];g['free']=0;g['played']=False
+ else:raise ValueError('Неизвестное действие')
+ refresh(g)
+def view(g,i,code):
+ s={k:v for k,v in g.items() if k not in ('players','deck')};s.update(code=code,me=i,players=[])
+ for j,p in enumerate(g['players']):
+  u=dict(name=p['name'],color=p['color'],online=time.time()-p['seen']<15,total=sum(p['hand'].values()),points=points(g,j,j==i),knights=p['knights'],roads=length(g,j))
+  if j==i:u.update(hand=p['hand'],dev=p['dev'],newdev=p['newdev'])
+  s['players'].append(u)
+ s['legalV']=[j for j in range(len(g['vs'])) if sv(g,i,j,g['phase']=='setupsettle')];s['legalE']=[j for j in range(len(g['es'])) if er(g,i,j,g['phase']=='setuproad')];return s
+HTML=r'''<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Catan Online — Остров поселенцев</title><style>
+*{box-sizing:border-box}body{margin:0;background:#101b25;color:#efe9d9;font:15px system-ui,Arial,sans-serif}button,input,select{font:inherit}button{cursor:pointer;border:0;border-radius:8px;padding:10px 14px;background:#d9a64d;color:#20170a;font-weight:700}button:hover{filter:brightness(1.13)}button:disabled{opacity:.42;cursor:not-allowed}.alt{background:#304350;color:#f5eee1}input,select{background:#14232e;color:#fff;border:1px solid #485762;border-radius:8px;padding:9px;min-width:0}header{display:flex;align-items:center;justify-content:space-between;padding:18px 24px;background:#182a36;border-bottom:1px solid #3c4b50;gap:12px}h1,h2,h3,p{margin:0}h1{font:700 29px Georgia,serif;color:#f2ca78;letter-spacing:1px}small,.muted{color:#acbdc4}.menu{max-width:650px;margin:9vh auto;padding:32px;background:#1a2e3b;border:1px solid #4b6269;border-radius:20px;box-shadow:0 12px 40px #0005}.menu h2{font:700 42px Georgia,serif;color:#f5d389;margin:10px 0}.menu p{line-height:1.6;margin:12px 0}.menu input{width:100%;margin:7px 0}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.layout{display:grid;grid-template-columns:205px minmax(0,1fr) 280px;gap:12px;padding:12px;max-width:1600px;margin:auto}.panel{background:#1b2c37;border:1px solid #344b57;border-radius:13px;padding:13px;min-width:0}.panel h3{margin:3px 0 12px;color:#e3c485}.board{background:radial-gradient(ellipse,#307c91,#17445e 68%,#153347);border-radius:14px;overflow:hidden}.board svg{width:100%;display:block;max-height:68vh;min-height:290px}.status{background:#253d48;padding:12px;border-radius:10px;display:flex;justify-content:space-between;gap:8px;margin-bottom:10px}.player{border:1px solid #3f515d;border-radius:9px;padding:10px;margin-bottom:8px}.player.active{border-color:#e8bc66;background:#33404a}.cards{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}.resource{display:grid;place-items:center;min-width:54px;padding:8px 7px;border-radius:8px;color:#fff;flex:1}.resource strong{font-size:21px}.actions{display:grid;grid-template-columns:1fr 1fr;gap:7px}.actions button{font-size:13px;padding:9px 5px}.chosen{outline:2px solid #fff}.log{height:130px;overflow:auto;font-size:12px;color:#b8c5c6;line-height:1.6}.trade{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:8px 0}.trade input{width:100%}.error{color:#ffb1a3;min-height:22px;padding:6px 0}.dice{font-size:25px;white-space:nowrap}.hint{font-size:13px;line-height:1.5;margin:8px 0;color:#d6d4bb}.land{stroke:#d9ba78;stroke-width:2}.edge{cursor:pointer;stroke-linecap:round}.vertex,.clickable{cursor:pointer}.chat{max-height:100px;overflow:auto;font-size:12px}.hide{display:none!important}@media(max-width:1100px){.layout{grid-template-columns:170px minmax(0,1fr)}.right{grid-column:1/-1}}@media(max-width:650px){header{padding:10px}h1{font-size:20px}.layout{display:flex;flex-direction:column;padding:7px}.left{order:2}.right{order:3}.board svg{min-height:270px;max-height:none}.menu{margin:20px 10px;padding:20px}.menu h2{font-size:34px}}
+</style></head><body><header><div><h1>CATAN · ONLINE</h1><small>Остров поселенцев · неофициальная игра</small></div><div class="row"><button class="alt" onclick="document.getElementById('rules').showModal()">Правила</button><button class="alt hide" id="leave" onclick="leave()">Выйти</button></div></header>
+<div id="menu" class="menu"><small>МНОГОПОЛЬЗОВАТЕЛЬСКАЯ СТРАТЕГИЯ</small><h2>Остров ждёт.</h2><p>Осваивайте землю, торгуйте ресурсами и стройте города. Соберите друзей и первым наберите 10 победных очков.</p><input id="nick" placeholder="Ваш ник" maxlength="24"><button onclick="enter(true)" style="width:100%">Создать комнату</button><p class="muted">Уже есть приглашение?</p><div class="row"><input id="code" placeholder="Код комнаты" maxlength="6" style="flex:1"><button class="alt" onclick="enter(false)">Войти</button></div><div class="error" id="menuerr"></div></div>
+<div id="game" class="layout hide"><aside class="panel left"><h3>Игроки</h3><div id="players"></div><div id="roominfo"></div><button class="alt" onclick="invite()">Пригласить друзей</button></aside><main><div class="status"><div><strong id="phase"></strong><p id="sub" class="muted"></p></div><div id="dice" class="dice"></div></div><div class="board"><svg id="map" viewBox="0 0 700 590"></svg></div><div class="panel" style="margin-top:10px"><div class="row" style="justify-content:space-between"><strong>Ваши ресурсы</strong><small id="score"></small></div><div id="hand" class="cards"></div><div id="devs" class="row"></div></div></main><aside class="panel right"><h3>Управление</h3><div id="primary" class="row"></div><p class="hint" id="hint"></p><div id="build" class="actions"></div><div class="error" id="err"></div><div id="special"></div><h3>Торговля</h3><div class="trade"><select id="give"></select><select id="want"></select><input id="x" type="number" value="1" min="1" max="19"><input id="y" type="number" value="1" min="1" max="19"></div><div class="row"><button class="alt" onclick="trade('bank')">Банк / порт</button><button class="alt" onclick="trade('offer')">Предложить</button></div><div id="offers"></div><h3 style="margin-top:16px">Журнал партии</h3><div id="log" class="log"></div><h3 style="margin-top:12px">Чат комнаты</h3><div class="chat" id="chat"></div><div class="row"><input id="msg" placeholder="Сообщение" maxlength="250" style="flex:1;width:90px"><button class="alt" onclick="chat()">➤</button></div></aside></div>
+<dialog id="rules" style="background:#223541;color:#fff;border:1px solid #a68a54;border-radius:15px;max-width:570px;padding:22px"><h2>Правила игры</h2><p style="line-height:1.7;margin:15px 0">3–4 игрока. Сначала каждый размещает два поселения и две дороги в обратном порядке. Поселения не могут находиться на соседних вершинах. На втором поселении выдаются соседние ресурсы. Каждый ход бросьте два кубика: подходящие гексы производят ресурсы для поселений (1) и городов (2). При 7 игроки с более чем 7 картами сбрасывают половину, активный игрок перемещает разбойника и крадёт карту у соседа. Разбойник блокирует добычу. Торгуйте с банком (4:1), портами (3:1 или 2:1) и соперниками. Дорога: дерево + глина. Поселение: дерево, глина, шерсть, зерно. Город: 2 зерна + 3 руды. Карта развития: шерсть, зерно, руда. Самая длинная дорога (от 5) и крупнейшая армия (от 3 рыцарей) дают по 2 очка. Победа — 10 очков в свой ход. Комнаты временные: перезапуск сервера сбрасывает партию.</p><button onclick="document.getElementById('rules').close()">Закрыть</button></dialog>
+<script>
+const $=id=>document.getElementById(id),R=['wood','brick','sheep','wheat','ore'],N={wood:'Дерево',brick:'Глина',sheep:'Шерсть',wheat:'Зерно',ore:'Руда',desert:'Пустыня'},I={wood:'🌲',brick:'🧱',sheep:'🐑',wheat:'🌾',ore:'⛰',desert:'🏜'},F={wood:'#386c42',brick:'#aa563b',sheep:'#83a950',wheat:'#d3a643',ore:'#7d8b8d',desert:'#cbb47b'},D={knight:'Рыцарь',vp:'Победное очко',roads:'Две дороги',plenty:'Изобилие',monopoly:'Монополия'};let session=null,S=null,mode='',busy=false,timer=null;
+function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+for(let id of ['give','want'])$(id).innerHTML=R.map(r=>'<option value="'+r+'">'+N[r]+'</option>').join('');$('want').selectedIndex=1;$('code').value=new URLSearchParams(location.search).get('room')||'';$('nick').value=localStorage.getItem('catanNick')||'';
+async function req(data){let res=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});let j=await res.json();if(!res.ok)throw Error(j.error||'Ошибка сервера');return j}
+async function enter(create){try{let name=$('nick').value.trim();if(!name)throw Error('Введите ник');let j=await req({action:create?'create':'join',name,code:$('code').value.trim().toUpperCase()});session={code:j.code,token:j.token};localStorage.setItem('catanSession',JSON.stringify(session));localStorage.setItem('catanNick',name);openGame()}catch(e){$('menuerr').textContent=e.message}}
+function openGame(){$('menu').classList.add('hide');$('game').classList.remove('hide');$('leave').classList.remove('hide');poll();clearInterval(timer);timer=setInterval(poll,1300)}
+function leave(){clearInterval(timer);session=null;S=null;mode='';localStorage.removeItem('catanSession');$('menu').classList.remove('hide');$('game').classList.add('hide');$('leave').classList.add('hide')}
+async function poll(){if(!session||busy)return;busy=true;try{let s=await req({...session,action:'state'});if(session){S=s;render()}}catch(e){$('err').textContent=e.message}finally{busy=false}}
+async function act(action,extra={}){if(!session||busy)return;busy=true;try{S=await req({...session,action,...extra});$('err').textContent='';render()}catch(e){$('err').textContent=e.message}finally{busy=false}}
+function invite(){let u=location.origin+'/?room='+session.code;if(navigator.clipboard)navigator.clipboard.writeText(u).then(()=>{$('err').textContent='Ссылка скопирована'}).catch(()=>prompt('Ссылка для друзей',u));else prompt('Ссылка для друзей',u)}
+function trade(a){act(a,{give:$('give').value,want:$('want').value,x:+$('x').value,y:+$('y').value})}
+function chat(){let text=$('msg').value.trim();if(text){act('chat',{text});$('msg').value=''}}
+function selectMode(m){mode=m;render()}
+function mapClick(type,id){if(!S||S.turn!==S.me)return;if(S.phase==='setupsettle'&&type==='v')act('settle',{v:id});else if(S.phase==='setuproad'&&type==='e')act('road',{e:id});else if(S.phase==='robber'&&type==='tile')act('robber',{tile:id});else if(S.phase==='build'){if(type==='e'&&mode==='road')act('road',{e:id});if(type==='v'&&['settle','city'].includes(mode))act(mode,{v:id})}}
+function render(){if(!S)return;let me=S.me,p=S.players[me],my=S.turn===me,ph=S.phase,can=my&&ph==='build';let phases={lobby:'Лобби · '+S.players.length+'/4',setupsettle:'Начальная расстановка: поселение',setuproad:'Начальная расстановка: дорога',roll:'Бросок кубиков',build:'Торговля и строительство',discard:'Сброс ресурсов',robber:'Перемещение разбойника',steal:'Кража ресурса',end:'Партия завершена'};
+$('phase').textContent=ph==='end'?'Победитель: '+S.players[S.winner].name:phases[ph];$('sub').textContent=ph==='lobby'?'Пригласите друзей по коду':my?'Ваш ход':'Ход: '+S.players[S.turn].name;$('dice').textContent=S.dice.map(x=>'⚀⚁⚂⚃⚄⚅'[x-1]).join(' ') +(S.dice.length?' = '+S.dice.reduce((a,b)=>a+b,0):'');$('players').innerHTML=S.players.map((u,j)=>'<div class="player '+(S.turn===j&&ph!=='lobby'?'active':'')+'"><strong style="color:'+u.color+'">'+esc(u.name)+(j===me?' (вы)':'')+'</strong><br><small>'+(u.online?'🟢 В сети':'⚪ Не в сети')+'</small><p>★ '+u.points+' · 🃏 '+u.total+'</p><small>Дорога '+u.roads+' · Рыцари '+u.knights+'</small></div>').join('');$('roominfo').innerHTML='<p class="muted">Код комнаты</p><h2 style="letter-spacing:3px;margin:5px 0 10px">'+esc(S.code)+'</h2>';
+$('score').textContent=p.points+' / 10 очков';$('hand').innerHTML=R.map(r=>'<div class="resource" style="background:'+F[r]+'"><span>'+I[r]+' '+N[r]+'</span><strong>'+p.hand[r]+'</strong></div>').join('');
+$('devs').innerHTML=p.dev.concat(p.newdev).map((d,j)=>'<button class="alt" '+(j>=p.dev.length||d==='vp'||!my||S.played||!['roll','build'].includes(ph)?'disabled':'')+' onclick="playDev(\''+d+'\')">'+D[d]+(j>=p.dev.length?' · новая':'')+'</button>').join('');
+$('primary').innerHTML=ph==='lobby'?(me===0?'<button '+(S.players.length<3?'disabled':'')+' onclick="act(\'start\')">Начать игру</button>':'<small>Ожидание создателя</small>'):my&&ph==='roll'?'<button onclick="act(\'roll\')">🎲 Бросить кубики</button>':can?'<button onclick="act(\'end\')">Завершить ход</button>':'';
+$('hint').textContent=ph==='lobby'?'Нужно 3–4 игрока. Отправьте им ссылку.':!my&&ph!=='discard'?'Ожидайте свой ход.':ph==='setupsettle'?'Нажмите на подсвеченную вершину гекса.':ph==='setuproad'?'Выберите ребро рядом с новым поселением.':ph==='robber'?'Выберите новый гекс для разбойника.':ph==='build'?'Выберите действие и место на карте.':ph==='discard'?'Игроки с избытком ресурсов должны сбросить карты.':'';
+$('build').innerHTML=[['road','Дорога','🌲 🧱'],['settle','Поселение','🌲 🧱 🐑 🌾'],['city','Город','🌾×2 ⛰×3'],['dev','Карта развития','🐑 🌾 ⛰']].map(([m,t,c])=>'<button class="alt '+(mode===m?'chosen':'')+'" '+(!can?'disabled':'')+' onclick="'+(m==='dev'?'act(\'dev\')':'selectMode(\''+m+'\')')+'">'+t+'<br><small>'+c+'</small></button>').join('');
+let special='';if(ph==='discard'&&S.discard[me])special='<p>Сбросьте '+S.discard[me]+' карт:</p><div class="trade">'+R.map(r=>'<label>'+I[r]+'<input id="dis_'+r+'" type="number" min="0" max="'+p.hand[r]+'" value="0"></label>').join('')+'</div><button onclick="discard()">Сбросить</button>';if(my&&ph==='steal')special='<p>У кого украсть?</p>'+S.targets.map(i=>'<button class="alt" onclick="act(\'steal\',{target:'+i+'})">'+esc(S.players[i].name)+'</button>').join('');if($('special').dataset.state!==special){$('special').innerHTML=special;$('special').dataset.state=special}
+$('offers').innerHTML=S.offers.map(o=>'<p class="hint">'+esc(S.players[o.p].name)+': '+Object.entries(o.give).map(([r,n])=>n+' '+I[r]).join(' ')+' → '+Object.entries(o.want).map(([r,n])=>n+' '+I[r]).join(' ')+' '+(o.p!==me?'<button onclick="act(\'accept\',{id:\''+o.id+'\'})">Принять</button>':'')+'</p>').join('');$('log').innerHTML=S.log.slice().reverse().map(l=>'<div>'+esc(l)+'</div>').join('');$('chat').innerHTML=S.chat.map(c=>'<p><b>'+esc(c[0])+':</b> '+esc(c[1])+'</p>').join('');
+let svg='<defs><pattern id="waves" width="70" height="32" patternUnits="userSpaceOnUse"><path d="M0 16 Q18 6 35 16 T70 16" fill="none" stroke="#aadce3" stroke-opacity=".12" stroke-width="1.5"/></pattern></defs><rect width="700" height="590" fill="url(#waves)"/>';
+S.tiles.forEach((t,k)=>{let poly=t.v.map(v=>S.vs[v].x+','+S.vs[v].y).join(' ');svg+='<g class="clickable" onclick="mapClick(\'tile\','+k+')"><polygon class="land" points="'+poly+'" fill="'+F[t.res]+'"/><text x="'+t.x+'" y="'+(t.y-13)+'" text-anchor="middle" font-size="29">'+I[t.res]+'</text>';if(t.n)svg+='<circle cx="'+t.x+'" cy="'+(t.y+15)+'" r="15" fill="#f3e5b9" stroke="#997e4d"/><text x="'+t.x+'" y="'+(t.y+21)+'" text-anchor="middle" font-size="17" font-weight="bold" fill="'+([6,8].includes(t.n)?'#a32b22':'#302516')+'">'+t.n+'</text>';if(S.robber===k)svg+='<circle cx="'+(t.x+23)+'" cy="'+(t.y-19)+'" r="11" fill="#20272c" stroke="white"/><text x="'+(t.x+23)+'" y="'+(t.y-15)+'" text-anchor="middle" fill="white" font-size="11">R</text>';svg+='</g>'});
+S.ports.forEach(o=>{let a=S.vs[o.a],b=S.vs[o.b],x=(a.x+b.x)/2,y=(a.y+b.y)/2,dx=(x-350)*.17,dy=(y-295)*.17;svg+='<path d="M'+a.x+' '+a.y+' L'+(x+dx)+' '+(y+dy)+' L'+b.x+' '+b.y+'" stroke="#e9d8b0" stroke-width="2" fill="none"/><text x="'+(x+dx*1.35)+'" y="'+(y+dy*1.35+4)+'" fill="#fff1d0" text-anchor="middle" font-size="13">'+(o.res==='any'?'3:1':I[o.res]+'2:1')+'</text>'});
+S.es.forEach((e,k)=>{let a=S.vs[e.a],b=S.vs[e.b],legal=my&&(ph==='setuproad'||can&&mode==='road')&&S.legalE.includes(k);if(e.p!==null||legal)svg+='<line class="edge" x1="'+a.x+'" y1="'+a.y+'" x2="'+b.x+'" y2="'+b.y+'" stroke="'+(e.p!==null?S.players[e.p].color:'#fff4bb')+'" stroke-width="'+(e.p!==null?8:6)+'" opacity="'+(e.p!==null?1:.75)+'" onclick="mapClick(\'e\','+k+')"/>';if(legal)svg+='<line class="edge" x1="'+a.x+'" y1="'+a.y+'" x2="'+b.x+'" y2="'+b.y+'" stroke="transparent" stroke-width="16" onclick="mapClick(\'e\','+k+')"/>'});
+S.vs.forEach((v,k)=>{let legal=my&&((ph==='setupsettle'||can&&mode==='settle')&&S.legalV.includes(k)||can&&mode==='city'&&v.p===me&&v.level===1);if(v.p!==null){let x=v.x,y=v.y,c=S.players[v.p].color;svg+='<g class="vertex" onclick="mapClick(\'v\','+k+')"><path d="M'+(x-10)+' '+(y-2)+' L'+x+' '+(y-12)+' L'+(x+10)+' '+(y-2)+' V'+(y+9)+' H'+(x-10)+' Z" fill="'+c+'" stroke="'+(legal?'#fff':'#263139')+'" stroke-width="2"/>'+(v.level===2?'<rect x="'+(x+3)+'" y="'+(y-13)+'" width="11" height="22" rx="1" fill="'+c+'" stroke="#263139"/>':'')+'</g>'}else if(legal)svg+='<circle class="vertex" cx="'+v.x+'" cy="'+v.y+'" r="7" fill="#fff4b1" stroke="#6b5524" stroke-width="2" onclick="mapClick(\'v\','+k+')"/>'});$('map').innerHTML=svg;
+}
+function discard(){act('discard',{cards:Object.fromEntries(R.map(r=>[r,+$('dis_'+r).value]))})}
+function playDev(card){act('play',{card,r:$('give').value,w:$('want').value})}
+$('msg').addEventListener('keydown',e=>{if(e.key==='Enter')chat()});try{let old=JSON.parse(localStorage.getItem('catanSession'));if(old&&(!$('code').value||$('code').value===old.code)){session=old;req({...session,action:'state'}).then(()=>openGame()).catch(()=>leave())}}catch(e){}
+</script></body></html>'''
+class Handler(BaseHTTPRequestHandler):
+ def send(self,status,data,ctype='application/json; charset=utf-8'):
+  b=data if isinstance(data,bytes) else json.dumps(data,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type',ctype);self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
+ def do_GET(self):
+  if self.path.split('?')[0]=='/':self.send(200,HTML.encode(),'text/html; charset=utf-8')
+  elif self.path=='/health':self.send(200,b'ok','text/plain')
+  else:self.send(404,{'error':'Not found'})
+ def do_POST(self):
+  try:
+   ck(self.path=='/api');n=int(self.headers.get('Content-Length','0'));ck(0<n<=10000);d=json.loads(self.rfile.read(n));ck(isinstance(d,dict));a=d.get('action')
+   with LOCK:
+    if a in ('create','join'):
+     name=str(d.get('name','')).strip();ck(1<=len(name)<=24,'Введите ник')
+     if a=='create':
+      ck(len(ROOMS)<300,'Сервер заполнен');code=secrets.token_hex(3).upper()
+      while code in ROOMS:code=secrets.token_hex(3).upper()
+      ROOMS[code]=board()
+     else:code=str(d.get('code','')).upper();ck(code in ROOMS,'Комната не найдена')
+     g=ROOMS[code];ck(g['phase']=='lobby' and len(g['players'])<4,'Комната закрыта или заполнена');p=player(name,len(g['players']));g['players'].append(p);out={'code':code,'token':p['token']}
+    else:
+     code=str(d.get('code','')).upper();ck(code in ROOMS,'Комната не найдена');g=ROOMS[code];i=next((j for j,p in enumerate(g['players']) if p['token']==d.get('token')),None);ck(i is not None,'Сессия не найдена');g['players'][i]['seen']=time.time()
+     if a!='state':move(g,i,d)
+     out=json.loads(json.dumps(view(g,i,code)))
+   self.send(200,out)
+  except (ValueError,TypeError,KeyError,IndexError) as e:self.send(400,{'error':str(e) or 'Недопустимое действие'})
+if __name__=='__main__':ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT','8000'))),Handler).serve_forever()

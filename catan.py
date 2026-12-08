@@ -379,7 +379,6 @@ class Handler(BaseHTTPRequestHandler):
  def do_GET(self):
   if self.path.split('?')[0]=='/':self.send(200,HTML.encode(),'text/html; charset=utf-8')
   elif self.path=='/health':self.send(200,b'ok','text/plain')
-  else:self.send(404,{'error':'Model unavailable'})
   else:self.send(404,{'error':'Not found'})
  def do_POST(self):
   try:

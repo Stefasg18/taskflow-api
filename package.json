@@ -1,0 +1,12 @@
+{
+  "name": "auto-market-online",
+  "version": "11.0.0",
+  "private": true,
+  "scripts": {
+    "build": "node build-icons.js && node --check server.js && node --check engine.js",
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

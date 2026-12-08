@@ -1,0 +1,5 @@
+'use strict';
+const fs=require('node:fs'),zlib=require('node:zlib');
+function crc(buf){let c=0xffffffff;for(let v of buf){c^=v;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0)}return(c^0xffffffff)>>>0}
+function chunk(t,d){let name=Buffer.from(t),h=Buffer.alloc(4),tail=Buffer.alloc(4);h.writeUInt32BE(d.length);tail.writeUInt32BE(crc(Buffer.concat([name,d])));return Buffer.concat([h,name,d,tail])}
+for(let n of [192,512]){let data=Buffer.alloc(n*(1+n*3));for(let y=0;y<n;y++)for(let x=0;x<n;x++){let u=x/n,v=y/n;let col=[21,25,28];if(Math.abs(Math.hypot(u-.5,v-.5)-.415)<.012)col=[246,195,71];if(v>.57&&v<.68&&u>.16&&u<.84||v>.39&&v<=.57&&u>.28+(0.57-v)*.45&&u<.72-(0.57-v)*.45)col=[246,195,71];if(v>.42&&v<.54&&u>.37&&u<.63)col=[89,101,108];if(Math.hypot(u-.29,v-.68)<.075||Math.hypot(u-.71,v-.68)<.075)col=[89,101,108];let i=y*(1+n*3)+1+x*3;data.set(col,i)}let h=Buffer.alloc(13);h.writeUInt32BE(n,0);h.writeUInt32BE(n,4);h[8]=8;h[9]=2;fs.writeFileSync('icon-'+n+'.png',Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',h),chunk('IDAT',zlib.deflateSync(data)),chunk('IEND',Buffer.alloc(0))]))}

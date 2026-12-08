@@ -1,6 +1,4 @@
-__pycache__/
-*.py[cod]
-.venv/
-.env
-.pytest_cache/
-*.db
+data/
+icon-192.png
+icon-512.png
+node_modules/

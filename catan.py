@@ -1,4 +1,4 @@
-import os,json,random,math,time,secrets,threading
+import os,json,random,math,time,secrets,threading,urllib.request,urllib.parse,zipfile,io,re
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 R=['wood','brick','sheep','wheat','ore']
 C=['#e95848','#4db3ff','#f4bd45','#f4f4ed']
@@ -292,9 +292,11 @@ HTML=r'''<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="
 .solo{margin-top:20px;padding:14px;background:#142831;border:1px solid #536a64;border-radius:12px}.solo small{display:block;letter-spacing:1.5px;margin-bottom:8px}.board{background:radial-gradient(ellipse at 42% 32%,#367d88,#153d50 66%,#0a2638);border:1px solid #597c81;box-shadow:inset 0 0 50px #06141c88,0 8px 20px #0005}.land{stroke:#d9bd82;stroke-width:1.8;stroke-linejoin:round}.player{box-shadow:inset 0 1px #ffffff0a}.resource{border:1px solid #ffffff2a;box-shadow:inset 0 1px #ffffff40,0 3px 4px #0004}.menu{background:radial-gradient(ellipse at 10% 0%,#304b48,#172d3a 75%)}button{box-shadow:0 2px 3px #0004}header{background:linear-gradient(100deg,#152b37,#233b40)}.edge{filter:drop-shadow(0 2px 1px #172027)}.vertex{filter:drop-shadow(0 2px 1px #101b25)} 
 
 body{background:radial-gradient(ellipse at 40% -10%,#2b4240,#101d28 65%);color:#f3e8cd}.layout{grid-template-columns:190px minmax(0,1fr) 302px;gap:14px}.panel{background:linear-gradient(145deg,#293d43,#152932);border-color:#526465;box-shadow:0 6px 16px #0003}.board{position:relative;background:radial-gradient(ellipse at 49% 45%,#69b2a1 0%,#2a7f87 34%,#164e6b 66%,#102b44 100%);border:1px solid #6b9292;box-shadow:inset 0 0 60px #06141c80,0 12px 30px #0006}.board svg{max-height:73vh}.land{stroke:#d9bd82;stroke-width:1.6}.status{border:1px solid #56706d;background:linear-gradient(120deg,#304b4d,#203742)}.menu{border-color:#9c895c;background:radial-gradient(ellipse at 20% 5%,#4b5c45,#18303b 65%)}.offerbox{padding:10px;margin:9px 0;background:#11262c;border:1px solid #607c71;border-radius:10px}.exchange{font-size:19px;font-weight:bold;margin:7px 0}.exchange span{color:#e5ba68}.reply{padding:9px 7px;margin-top:8px;border-left:3px solid #84949b;background:#ffffff06;border-radius:4px}.reply small{display:block;margin:4px 0}.reply.yes{border-color:#74b784}.reply.counter{border-color:#e9b65b}.reply.no{border-color:#d27664}.reply button{font-size:12px;padding:7px}.tradelegend{display:flex;justify-content:space-between;font-size:11px;color:#a8b9b9}.vertex:hover{filter:drop-shadow(0 0 6px #fff3b0)}@media(max-width:1100px){.layout{grid-template-columns:170px minmax(0,1fr)}}@media(max-width:650px){.layout{display:flex}.board svg{max-height:none}}
-</style></head><body><header><div><h1>CATAN · ONLINE</h1><small>Остров поселенцев · неофициальная игра</small></div><div class="row"><button class="alt" onclick="document.getElementById('rules').showModal()">Правила</button><button class="alt hide" id="leave" onclick="leave()">Выйти</button></div></header>
+
+.arttag{position:absolute;left:12px;top:10px;font-size:10px;letter-spacing:1.6px;text-transform:uppercase;color:#b8d7ce;pointer-events:none;z-index:1}.board{background:radial-gradient(ellipse at 48% 46%,#63aca2 0%,#247687 40%,#143b5b 79%,#0d2b45);border-color:#82a29a}.land{stroke:#d9bd82;stroke-width:1.5}.vertex{filter:drop-shadow(0 2px 2px #101b25)}
+</style><script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"}}</script></head><body><header><div><h1>CATAN · ONLINE</h1><small>Остров поселенцев · неофициальная игра</small></div><div class="row"><button class="alt" onclick="document.getElementById('rules').showModal()">Правила</button><button class="alt hide" id="leave" onclick="leave()">Выйти</button></div></header>
 <div id="menu" class="menu"><small>МНОГОПОЛЬЗОВАТЕЛЬСКАЯ СТРАТЕГИЯ</small><h2>Остров ждёт.</h2><p>Осваивайте землю, торгуйте ресурсами и стройте города. Соберите друзей и первым наберите 10 победных очков.</p><input id="nick" placeholder="Ваш ник" maxlength="24"><button onclick="enter(true)" style="width:100%">Создать комнату с друзьями</button><div class="solo"><small>ОДИНОЧНАЯ ИГРА</small><div class="row"><select id="botcount" style="flex:1"><option value="2">2 бота · 3 игрока</option><option value="3" selected>3 бота · 4 игрока</option></select><button onclick="enter('solo')">⚔ Играть с ботами</button></div></div><p class="muted">Уже есть приглашение?</p><div class="row"><input id="code" placeholder="Код комнаты" maxlength="6" style="flex:1"><button class="alt" onclick="enter(false)">Войти</button></div><div class="error" id="menuerr"></div></div>
-<div id="game" class="layout hide"><aside class="panel left"><h3>Игроки</h3><div id="players"></div><div id="roominfo"></div><button class="alt" onclick="invite()">Пригласить друзей</button></aside><main><div class="status"><div><strong id="phase"></strong><p id="sub" class="muted"></p></div><div id="dice" class="dice"></div></div><div class="board"><svg id="map" viewBox="0 0 700 590"></svg></div><div class="panel" style="margin-top:10px"><div class="row" style="justify-content:space-between"><strong>Ваши ресурсы</strong><small id="score"></small></div><div id="hand" class="cards"></div><div id="devs" class="row"></div></div></main><aside class="panel right"><h3>Управление</h3><div id="primary" class="row"></div><p class="hint" id="hint"></p><div id="build" class="actions"></div><div class="error" id="err"></div><div id="special"></div><h3>Торговля</h3><div class="trade"><select id="give"></select><select id="want"></select><input id="x" type="number" value="1" min="1" max="19"><input id="y" type="number" value="1" min="1" max="19"></div><div class="row"><button class="alt" onclick="trade('bank')">Банк / порт</button><button class="alt" onclick="trade('offer')">Предложить</button></div><div id="offers"></div><div class="tradelegend"><span>Отдаю →</span><span>← Получаю</span></div><h3 style="margin-top:16px">Журнал партии</h3><div id="log" class="log"></div><h3 style="margin-top:12px">Чат комнаты</h3><div class="chat" id="chat"></div><div class="row"><input id="msg" placeholder="Сообщение" maxlength="250" style="flex:1;width:90px"><button class="alt" onclick="chat()">➤</button></div></aside></div>
+<div id="game" class="layout hide"><aside class="panel left"><h3>Игроки</h3><div id="players"></div><div id="roominfo"></div><button class="alt" onclick="invite()">Пригласить друзей</button></aside><main><div class="status"><div><strong id="phase"></strong><p id="sub" class="muted"></p></div><div id="dice" class="dice"></div></div><div class="board"><div class="arttag" id="arttag">Остров · объёмная графика</div><svg id="map" viewBox="0 0 700 590"></svg></div><div class="panel" style="margin-top:10px"><div class="row" style="justify-content:space-between"><strong>Ваши ресурсы</strong><small id="score"></small></div><div id="hand" class="cards"></div><div id="devs" class="row"></div></div></main><aside class="panel right"><h3>Управление</h3><div id="primary" class="row"></div><p class="hint" id="hint"></p><div id="build" class="actions"></div><div class="error" id="err"></div><div id="special"></div><h3>Торговля</h3><div class="trade"><select id="give"></select><select id="want"></select><input id="x" type="number" value="1" min="1" max="19"><input id="y" type="number" value="1" min="1" max="19"></div><div class="row"><button class="alt" onclick="trade('bank')">Банк / порт</button><button class="alt" onclick="trade('offer')">Предложить</button></div><div id="offers"></div><div class="tradelegend"><span>Отдаю →</span><span>← Получаю</span></div><h3 style="margin-top:16px">Журнал партии</h3><div id="log" class="log"></div><h3 style="margin-top:12px">Чат комнаты</h3><div class="chat" id="chat"></div><div class="row"><input id="msg" placeholder="Сообщение" maxlength="250" style="flex:1;width:90px"><button class="alt" onclick="chat()">➤</button></div></aside></div>
 <dialog id="rules" style="background:#223541;color:#fff;border:1px solid #a68a54;border-radius:15px;max-width:570px;padding:22px"><h2>Правила игры</h2><p style="line-height:1.7;margin:15px 0">3–4 игрока. Сначала каждый размещает два поселения и две дороги в обратном порядке. Поселения не могут находиться на соседних вершинах. На втором поселении выдаются соседние ресурсы. Каждый ход бросьте два кубика: подходящие гексы производят ресурсы для поселений (1) и городов (2). При 7 игроки с более чем 7 картами сбрасывают половину, активный игрок перемещает разбойника и крадёт карту у соседа. Разбойник блокирует добычу. Торгуйте с банком (4:1), портами (3:1 или 2:1) и соперниками. Дорога: дерево + глина. Поселение: дерево, глина, шерсть, зерно. Город: 2 зерна + 3 руды. Карта развития: шерсть, зерно, руда. Самая длинная дорога (от 5) и крупнейшая армия (от 3 рыцарей) дают по 2 очка. Победа — 10 очков в свой ход. Комнаты временные: перезапуск сервера сбрасывает партию.</p><button onclick="document.getElementById('rules').close()">Закрыть</button></dialog>
 <script>
 const $=id=>document.getElementById(id),R=['wood','brick','sheep','wheat','ore'],N={wood:'Дерево',brick:'Глина',sheep:'Шерсть',wheat:'Зерно',ore:'Руда',desert:'Пустыня'},I={wood:'🌲',brick:'🧱',sheep:'🐑',wheat:'🌾',ore:'⛰',desert:'🏜'},F={wood:'#386c42',brick:'#aa563b',sheep:'#83a950',wheat:'#d3a643',ore:'#7d8b8d',desert:'#cbb47b'},D={knight:'Рыцарь',vp:'Победное очко',roads:'Две дороги',plenty:'Изобилие',monopoly:'Монополия'};let session=null,S=null,mode='',busy=false,timer=null;
@@ -311,7 +313,7 @@ function trade(a){act(a,{give:$('give').value,want:$('want').value,x:+$('x').val
 function chat(){let text=$('msg').value.trim();if(text){act('chat',{text});$('msg').value=''}}
 function selectMode(m){mode=m;render()}
 function mapClick(type,id){if(!S||S.turn!==S.me)return;if(S.phase==='setupsettle'&&type==='v')act('settle',{v:id});else if(S.phase==='setuproad'&&type==='e')act('road',{e:id});else if(S.phase==='robber'&&type==='tile')act('robber',{tile:id});else if(S.phase==='build'){if(type==='e'&&mode==='road')act('road',{e:id});if(type==='v'&&['settle','city'].includes(mode))act(mode,{v:id})}}
-function terrain(t,k){let x=t.x,y=t.y;let a='<g pointer-events="none" transform="translate('+x+' '+y+')">';let seed=k*193+27;function rnd(){seed=(seed*1664525+1013904223)>>>0;return seed/4294967296} 
+function terrain(t,k){let art=window.CATAN_ART?.[t.res];if(art)return '<image href="'+art+'" x="'+(t.x-48)+'" y="'+(t.y-52)+'" width="96" height="96" pointer-events="none"/>';let x=t.x,y=t.y;let a='<g pointer-events="none" transform="translate('+x+' '+y+')">';let seed=k*193+27;function rnd(){seed=(seed*1664525+1013904223)>>>0;return seed/4294967296} 
 function tree(u,v,z){return '<ellipse cx="'+(u+3)+'" cy="'+(v+2)+'" rx="'+(z*.65)+'" ry="'+(z*.25)+'" fill="#152e27" opacity=".45"/><path d="M'+u+' '+(v-z*1.35)+' l-'+(z*.56)+' '+(z*.92)+' h'+(z*.23)+' l-'+(z*.48)+' '+(z*.65)+' h'+(z*1.62)+' l-'+(z*.48)+' -'+(z*.65)+' h'+(z*.23)+'Z" fill="#123d2e" stroke="#234a32" stroke-width=".5"/><path d="M'+u+' '+(v-z*1.35)+' l-'+(z*.56)+' '+(z*.92)+' h'+(z*.23)+' l-'+(z*.48)+' '+(z*.65)+' h'+(z*.81)+'Z" fill="#78a457" opacity=".8"/><rect x="'+(u-1.5)+'" y="'+v+'" width="3" height="4" fill="#6c4a2d"/>'}
 if(t.res==='wood'){for(let i=0;i<19;i++){let u=(rnd()-.5)*68,v=(rnd()-.5)*62;if(Math.abs(u)<16&&Math.abs(v)<16)continue;a+=tree(u,v,8+rnd()*5)}}
 if(t.res==='brick'){for(let i=0;i<7;i++){let u=-35+(i%3)*25+rnd()*6,v=-29+Math.floor(i/3)*22;a+='<path d="M'+u+' '+v+' l13 -9 14 7 -3 13 -23 2Z" fill="#8c3d2e" stroke="#c27b50"/><path d="M'+u+' '+v+' l13 -9 14 7 -13 4Z" fill="#e2a36f"/><path d="M'+(u+3)+' '+(v+5)+' l17 -4" stroke="#f6c49b" opacity=".55"/>'}}
@@ -320,7 +322,7 @@ if(t.res==='wheat'){for(let i=0;i<12;i++){let u=-44+i*8;a+='<path d="M'+u+' -32 
 if(t.res==='sheep'){for(let i=0;i<12;i++){let u=(rnd()-.5)*80,v=(rnd()-.5)*70;a+='<path d="M'+u+' '+v+' l-2 -4 m2 4 l3 -5" stroke="#d4e5a0" opacity=".65"/>'}for(let [u,v] of [[-25,-18],[21,-16],[-24,22],[25,23]])a+='<ellipse cx="'+(u+2)+'" cy="'+(v+5)+'" rx="8" ry="3" fill="#466839" opacity=".55"/><ellipse cx="'+u+'" cy="'+v+'" rx="8" ry="5.5" fill="#f3eddb" stroke="#d1c9a9"/><circle cx="'+(u+8)+'" cy="'+(v-1)+'" r="3" fill="#554a43"/><path d="M'+(u-4)+' '+(v+4)+' v4 m7 -4 v4" stroke="#5d503b"/>'}
 if(t.res==='desert'){for(let i=0;i<5;i++){let v=-29+i*14;a+='<path d="M-45 '+v+' Q-17 '+(v-17)+' 3 '+v+' T45 '+v+'" stroke="#b47e45" stroke-width="4" opacity=".33" fill="none"/><path d="M-45 '+(v-2)+' Q-17 '+(v-19)+' 3 '+(v-2)+' T45 '+(v-2)+'" stroke="#f3d9a3" opacity=".5" fill="none"/>'}}
 return a+'</g>'}
-function house(v,c,legal){let x=v.x,y=v.y;let a='<g transform="translate('+x+' '+y+')"><ellipse cx="3" cy="8" rx="'+(v.level===2?18:12)+'" ry="5" fill="#152522" opacity=".55"/>';function model(u,w,scale,tower){return '<g transform="translate('+u+' '+w+') scale('+scale+')"><path d="M-10 0 L0 -5 L12 0 L12 10 L0 16 L-10 10Z" fill="'+c+'" stroke="#252b29" stroke-width="1"/><path d="M0 -5 L12 0 L12 10 L0 16Z" fill="#000" opacity=".27"/><path d="M-13 0 L-4 -13 L7 -8 L15 1 L0 7Z" fill="'+c+'" stroke="#222e2b" stroke-width="1.2"/><path d="M-13 0 L-4 -13 L0 7Z" fill="#fff" opacity=".24"/><path d="M-4 -13 L7 -8 L15 1 L0 7Z" fill="#111" opacity=".23"/><path d="M-7 5 L-3 7 V13 L-7 11Z" fill="#303c38"/><path d="M5 5 L9 3 V7 L5 9Z" fill="#ffe2a0" stroke="#573d26" stroke-width=".6"/>'+(tower?'<path d="M3 -12 V-24 L9 -27 L15 -24 V-12 L9 -9Z" fill="'+c+'" stroke="#252b29"/><path d="M9 -27 L15 -24 V-12 L9 -9Z" fill="#000" opacity=".3"/><path d="M1 -24 L9 -33 L17 -24 L9 -20Z" fill="'+c+'" stroke="#252b29"/><path d="M9 -33 L17 -24 L9 -20Z" fill="#000" opacity=".25"/>':'')+'</g>'}if(v.level===2)a+=model(-6,-8,.9,true)+model(6,-2,.9,false);else a+=model(0,-5,.85,false);if(legal)a+='<ellipse cx="0" cy="4" rx="18" ry="13" fill="none" stroke="#fff1a3" stroke-width="2" stroke-dasharray="4 3"/>';return a+'</g>'}
+function house(v,c,legal){let art=window.CATAN_ART?.[(v.level===2?'city':'house')+c];if(art){let size=v.level===2?54:43;return '<g><ellipse cx="'+v.x+'" cy="'+(v.y+3)+'" rx="'+(size*.29)+'" ry="'+(size*.13)+'" fill="'+c+'" stroke="'+(legal?'#fff5b4':'#203633')+'" stroke-width="'+(legal?3:1.5)+'"/><image href="'+art+'" x="'+(v.x-size/2)+'" y="'+(v.y-size*.75)+'" width="'+size+'" height="'+size+'" pointer-events="none"/><circle cx="'+v.x+'" cy="'+v.y+'" r="13" fill="transparent"/></g>'}let x=v.x,y=v.y;let a='<g transform="translate('+x+' '+y+')"><ellipse cx="3" cy="8" rx="'+(v.level===2?18:12)+'" ry="5" fill="#152522" opacity=".55"/>';function model(u,w,scale,tower){return '<g transform="translate('+u+' '+w+') scale('+scale+')"><path d="M-10 0 L0 -5 L12 0 L12 10 L0 16 L-10 10Z" fill="'+c+'" stroke="#252b29" stroke-width="1"/><path d="M0 -5 L12 0 L12 10 L0 16Z" fill="#000" opacity=".27"/><path d="M-13 0 L-4 -13 L7 -8 L15 1 L0 7Z" fill="'+c+'" stroke="#222e2b" stroke-width="1.2"/><path d="M-13 0 L-4 -13 L0 7Z" fill="#fff" opacity=".24"/><path d="M-4 -13 L7 -8 L15 1 L0 7Z" fill="#111" opacity=".23"/><path d="M-7 5 L-3 7 V13 L-7 11Z" fill="#303c38"/><path d="M5 5 L9 3 V7 L5 9Z" fill="#ffe2a0" stroke="#573d26" stroke-width=".6"/>'+(tower?'<path d="M3 -12 V-24 L9 -27 L15 -24 V-12 L9 -9Z" fill="'+c+'" stroke="#252b29"/><path d="M9 -27 L15 -24 V-12 L9 -9Z" fill="#000" opacity=".3"/><path d="M1 -24 L9 -33 L17 -24 L9 -20Z" fill="'+c+'" stroke="#252b29"/><path d="M9 -33 L17 -24 L9 -20Z" fill="#000" opacity=".25"/>':'')+'</g>'}if(v.level===2)a+=model(-6,-8,.9,true)+model(6,-2,.9,false);else a+=model(0,-5,.85,false);if(legal)a+='<ellipse cx="0" cy="4" rx="18" ry="13" fill="none" stroke="#fff1a3" stroke-width="2" stroke-dasharray="4 3"/>';return a+'</g>'}
 function render(){if(!S)return;let me=S.me,p=S.players[me],my=S.turn===me,ph=S.phase,can=my&&ph==='build';let phases={lobby:'Лобби · '+S.players.length+'/4',setupsettle:'Начальная расстановка: поселение',setuproad:'Начальная расстановка: дорога',roll:'Бросок кубиков',build:'Торговля и строительство',discard:'Сброс ресурсов',robber:'Перемещение разбойника',steal:'Кража ресурса',end:'Партия завершена'};
 $('phase').textContent=ph==='end'?'Победитель: '+S.players[S.winner].name:phases[ph];$('sub').textContent=ph==='lobby'?'Пригласите друзей по коду':my?'Ваш ход':'Ход: '+S.players[S.turn].name;$('dice').textContent=S.dice.map(x=>'⚀⚁⚂⚃⚄⚅'[x-1]).join(' ') +(S.dice.length?' = '+S.dice.reduce((a,b)=>a+b,0):'');$('players').innerHTML=S.players.map((u,j)=>'<div class="player '+(S.turn===j&&ph!=='lobby'?'active':'')+'"><strong style="color:'+u.color+'">'+esc(u.name)+(j===me?' (вы)':'')+'</strong><br><small>'+(u.bot?'🤖 Компьютер':u.online?'🟢 В сети':'⚪ Не в сети')+'</small><p>★ '+u.points+' · 🃏 '+u.total+'</p><small>Дорога '+u.roads+' · Рыцари '+u.knights+'</small></div>').join('');$('roominfo').innerHTML='<p class="muted">Код комнаты</p><h2 style="letter-spacing:3px;margin:5px 0 10px">'+esc(S.code)+'</h2>';
 $('score').textContent=p.points+' / 10 очков';$('hand').innerHTML=R.map(r=>'<div class="resource" style="background:'+F[r]+'"><span>'+I[r]+' '+N[r]+'</span><strong>'+p.hand[r]+'</strong></div>').join('');
@@ -339,13 +341,111 @@ S.es.forEach((e,k)=>{let a=S.vs[e.a],b=S.vs[e.b],legal=my&&(ph==='setuproad'||ca
 function discard(){act('discard',{cards:Object.fromEntries(R.map(r=>[r,+$('dis_'+r).value]))})}
 function playDev(card){act('play',{card,r:$('give').value,w:$('want').value})}
 $('msg').addEventListener('keydown',e=>{if(e.key==='Enter')chat()});try{let old=JSON.parse(localStorage.getItem('catanSession'));if(old&&(!$('code').value||$('code').value===old.code)){session=old;req({...session,action:'state'}).then(()=>openGame()).catch(()=>leave())}}catch(e){}
+</script><script type="module">
+import * as T from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+const art=window.CATAN_ART={};
+const renderer=new T.WebGLRenderer({alpha:true,antialias:true,preserveDrawingBuffer:true});
+renderer.setSize(256,256);renderer.setClearColor(0,0);renderer.outputColorSpace=T.SRGBColorSpace;renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.25;
+const scene=new T.Scene();scene.add(new T.HemisphereLight(0xffefd7,0x829aa1,2.1));let sun=new T.DirectionalLight(0xffe6bf,3.0);sun.position.set(-4,8,5);scene.add(sun);let rim=new T.DirectionalLight(0xc9e6ff,1.1);rim.position.set(6,4,-4);scene.add(rim);
+const cam=new T.OrthographicCamera(-1.6,1.6,1.6,-1.6,.01,100);
+const mats={};function mat(c){return mats[c]||(mats[c]=new T.MeshStandardMaterial({color:c,roughness:.88,flatShading:true}))}
+function mesh(g,geo,c,x,y,z,rx=0,ry=0,rz=0){let m=new T.Mesh(geo,mat(c));m.position.set(x,y,z);m.rotation.set(rx,ry,rz);g.add(m);return m}
+function box(g,c,x,y,z,w,h,d,ry=0){return mesh(g,new T.BoxGeometry(w,h,d),c,x,y,z,0,ry)}
+function cone(g,c,x,y,z,r,h,n=7,ry=0){return mesh(g,new T.ConeGeometry(r,h,n),c,x,y,z,0,ry)}
+function cyl(g,c,x,y,z,r,h,n=10,r2=r){return mesh(g,new T.CylinderGeometry(r2,r,h,n),c,x,y,z)}
+function rock(g,c,x,y,z,r,h){let m=mesh(g,new T.IcosahedronGeometry(r,0),c,x,y,z,.2,.3,.2);m.scale.y=h/r;return m}
+function tree(g,x,z,k=1){cyl(g,'#674829',x,.18*k,z,.05*k,.35*k,6);cone(g,'#1c5a37',x,.51*k,z,.24*k,.65*k,7,.2);cone(g,'#347b42',x,.76*k,z,.19*k,.55*k,7,.5);cone(g,'#6d9d4c',x,.98*k,z,.13*k,.44*k,7,.1)}
+function broad(g,x,z,k=1){cyl(g,'#694726',x,.23*k,z,.05*k,.46*k,6);rock(g,'#3b793b',x,.55*k,z,.27*k,.29*k);rock(g,'#6a9c49',x-.10*k,.65*k,z-.06*k,.22*k,.24*k);rock(g,'#8ab451',x+.12*k,.60*k,z+.08*k,.18*k,.19*k)}
+function patch(g,c,r=.99){cyl(g,'#795d3d',0,.015,0,r,.12,18);cyl(g,c,0,.09,0,r*.98,.09,18)}
+function seeded(n){return ()=>{n=(n*1664525+1013904223)>>>0;return n/4294967296}}
+function terrain3D(kind){
+ let g=new T.Group(),r=seeded(kind.length*930+kind.charCodeAt(0)),colors={wood:'#567841',brick:'#aa6840',sheep:'#83a950',wheat:'#b9994a',ore:'#778270',desert:'#d8ba79'};patch(g,colors[kind]);
+ if(kind==='wood'){
+  for(let i=0;i<17;i++){let a=i*2.399,rad=.24+.69*Math.sqrt(i/17),x=Math.cos(a)*rad,z=Math.sin(a)*rad;if(i%4===0)broad(g,x,z,.75+r()*.4);else tree(g,x,z,.68+r()*.45)}
+  for(let i=0;i<4;i++)rock(g,'#69745b',-.7+r()*1.4,.15,-.7+r()*1.4,.1,.07)
+ }
+ if(kind==='wheat'){
+  for(let j=0;j<7;j++){let x=-.74+j*.245,z0=Math.sqrt(Math.max(0,.84*.84-x*x));box(g,'#80562e',x,.15,0,.055,.025,z0*1.9);
+   for(let z=-z0+.06;z<z0;z+=.15){let xx=x+(r()-.5)*.11,h=.14+r()*.15;cyl(g,'#b68a38',xx,.15+h/2,z,.015,h,5);let ear=mesh(g,new T.SphereGeometry(.045,5,4),'#f8d46e',xx,.15+h,z,0,0,(r()-.5)*.45);ear.scale.y=1.9}
+  }
+  box(g,'#7c5030',.7,.28,.05,.22,.28,.20);cone(g,'#b16b3a',.7,.49,.05,.18,.18,4,Math.PI/4)
+ }
+ if(kind==='ore'){
+  for(let [x,z,r0,h] of [[-.48,-.3,.44,1.0],[.15,-.32,.56,1.35],[.48,.24,.37,.78],[-.32,.41,.38,.63]]){cone(g,'#68747b',x,.12+h/2,z,r0,h,6,.22);cone(g,'#dadfd5',x,.12+h*.82,z,r0*.32,h*.36,6,.22);rock(g,'#92948a',x+.2,.22,z+.20,.17,.13)}
+  for(let i=0;i<5;i++)rock(g,'#b1aa8d',(r()-.5)*1.5,.15,(r()-.5)*1.5,.11,.08)
+ }
+ if(kind==='brick'){
+  for(let i=0;i<9;i++){let a=i*2.4,rad=.3+.45*r();rock(g,i%2?'#b66d45':'#87482f',Math.cos(a)*rad,.25+(.2*r()),Math.sin(a)*rad,.28+.13*r(),.20+.22*r())}
+  for(let j=0;j<3;j++)for(let i=0;i<3;i++)box(g,'#d58b63',-.45+i*.14,.16+j*.07,.45,.13,.065,.09)
+ }
+ if(kind==='sheep'){
+  for(let i=0;i<25;i++){let a=i*2.4,rad=.85*Math.sqrt(i/25);cone(g,'#a8bd65',Math.cos(a)*rad,.15,Math.sin(a)*rad,.035,.15,4)}
+  for(let [x,z] of [[-.48,-.36],[.48,-.3],[-.30,.42],[.4,.40]]){let o=new T.Group();o.position.set(x,.12,z);o.rotation.y=r()*6;let body=mesh(o,new T.IcosahedronGeometry(.16,1),'#f5efdc',0,.19,0);body.scale.set(1.25,1,1);rock(o,'#493c32',.17,.23,0,.075,.08);for(let dx of [-.08,.08])for(let dz of [-.07,.07])box(o,'#55483b',dx,.07,dz,.036,.14,.036);g.add(o)}
+  broad(g,0,-.7,.55)
+ }
+ if(kind==='desert'){
+  for(let i=0;i<5;i++){let d=mesh(g,new T.SphereGeometry(.32,12,6),'#dca95e',-.6+i*.29,.14,Math.sin(i*1.7)*.35);d.scale.set(1,.27,.68)}
+  rock(g,'#a38251',-.55,.16,.42,.13,.08);rock(g,'#b18d59',.56,.14,-.38,.1,.08)
+ }
+ return g
+}
+function building3D(c,city){
+ let g=new T.Group();cyl(g,'#594e3f',0,.02,0,.66,.08,12);cyl(g,c,0,.085,0,.63,.07,12);
+ function home(x,z,s,roof){
+  let q=new T.Group();q.position.set(x,.12,z);q.scale.setScalar(s);box(q,'#e1caa3',0,.34,0,.66,.67,.59);box(q,'#796048',0,.06,0,.70,.13,.63);
+  let rt=mesh(q,new T.CylinderGeometry(0,.54,.49,4,1),roof,0,.86,0,0,Math.PI/4);rt.scale.z=.93;
+  box(q,'#755947',-.22,.34,.302,.048,.61,.025);box(q,'#755947',.22,.34,.302,.048,.61,.025);box(q,'#6c4a31',0,.2,.307,.14,.36,.025);box(q,'#415760',.18,.46,.307,.14,.16,.025);box(q,'#d9b175',.18,.46,.323,.022,.16,.015);box(q,'#644b3c',.19,.88,-.14,.11,.40,.12);g.add(q)
+ }
+ if(!city)home(0,0,1.16,c);
+ else{home(-.28,.19,.82,c);home(.31,.16,.72,c);box(g,'#c9b894',0,.53,-.24,.44,.89,.45);box(g,'#8b8068',0,.93,-.24,.51,.12,.51);cone(g,c,0,1.18,-.24,.38,.55,4,Math.PI/4);box(g,'#5d655b',0,.66,.001,.12,.23,.015);for(let x of [-.43,.43])box(g,'#b3a185',x,.26,-.32,.16,.43,.65)}
+ return g
+}
+function snap(g){let bounds=new T.Box3().setFromObject(g),size=bounds.getSize(new T.Vector3()),center=bounds.getCenter(new T.Vector3());let extent=Math.max(size.x,size.z,size.y)*1.28;cam.left=-extent/2;cam.right=extent/2;cam.top=extent/2;cam.bottom=-extent/2;cam.position.copy(center).add(new T.Vector3(3.0,5.2,5.8));cam.lookAt(center);cam.updateProjectionMatrix();scene.add(g);renderer.render(scene,cam);let uri=renderer.domElement.toDataURL('image/png');scene.remove(g);return uri}
+function repaint(label){document.getElementById('arttag').textContent=label;if(typeof render==='function'&&typeof S!=='undefined'&&S)render()}
+for(let kind of ['wood','brick','sheep','wheat','ore','desert'])art[kind]=snap(terrain3D(kind));
+const colors=['#e95848','#4db3ff','#f4bd45','#f4f4ed'];for(let c of colors){art['house'+c]=snap(building3D(c,false));art['city'+c]=snap(building3D(c,true))}
+repaint('Миниатюры · 3D');
+async function officialModels(){
+ let manifest=await fetch('/models').then(r=>r.json());for(let i=0;i<4&&manifest.status==='loading';i++){await new Promise(r=>setTimeout(r,3500));manifest=await fetch('/models').then(r=>r.json())}if(manifest.status!=='ready')return;
+ const loader=new GLTFLoader();let used=0;async function get(name){return (await loader.loadAsync('/models/'+encodeURIComponent(name))).scene}
+ for(let [type,rx] of [['wood',/^(grass[-_ ]?forest|forest)\.glb$/],['ore',/^(stone[-_ ]?mountain|mountain)\.glb$/]]){
+  let n=manifest.names.find(v=>rx.test(v));if(n)try{art[type]=snap(await get(n));used++}catch(e){console.warn('Optional terrain',e)}
+ }
+ for(let [type,rx] of [['house',/^building[-_ ]?house\.glb$/],['city',/^building[-_ ]?(castle|tower|city)\.glb$/]]){
+  let n=manifest.names.find(v=>rx.test(v));if(n)try{let model=await get(n);for(let c of colors){let clone=model.clone(true);let bb=new T.Box3().setFromObject(clone),sz=bb.getSize(new T.Vector3()),ct=bb.getCenter(new T.Vector3());let scale=1.4/Math.max(sz.x,sz.z,sz.y);clone.scale.setScalar(scale);clone.position.set(-ct.x*scale,-bb.min.y*scale+.12,-ct.z*scale);let g=new T.Group();cyl(g,c,0,.05,0,.72,.10,18);g.add(clone);art[type+c]=snap(g)}used++}catch(e){console.warn('Optional buildings',e)}
+ }
+ if(used)repaint('Миниатюры · 3D / Kenney CC0')
+}
+officialModels().catch(e=>console.warn('Optional model pack',e));
 </script></body></html>'''
+MODEL_ASSETS={}
+MODEL_STATUS='loading'
+def load_models():
+ global MODEL_STATUS
+ for url in ['https://kenney.nl/media/pages/assets/hexagon-kit/fd3b63101b-1706007730/kenney_hexagon-kit.zip','https://opengameart.org/sites/default/files/kenney_hexagon-kit.zip']:
+  try:
+   with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'CatanIsland/1.0'}),timeout=15) as response:data=response.read(12*1024*1024)
+   z=zipfile.ZipFile(io.BytesIO(data))
+   for name in z.namelist():
+    if name.lower().endswith('.glb'):
+     key=os.path.basename(name).lower()
+     if re.fullmatch(r'[a-z0-9 _.-]+\.glb',key) and z.getinfo(name).file_size<3000000:MODEL_ASSETS[key]=z.read(name)
+   if MODEL_ASSETS:
+    MODEL_STATUS='ready';print('Kenney CC0 model pack ready:',len(MODEL_ASSETS),flush=True);return
+  except Exception as e:print('Optional model pack:',str(e),flush=True)
+ MODEL_STATUS='fallback'
 class Handler(BaseHTTPRequestHandler):
  def send(self,status,data,ctype='application/json; charset=utf-8'):
   b=data if isinstance(data,bytes) else json.dumps(data,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type',ctype);self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
  def do_GET(self):
   if self.path.split('?')[0]=='/':self.send(200,HTML.encode(),'text/html; charset=utf-8')
   elif self.path=='/health':self.send(200,b'ok','text/plain')
+  elif self.path=='/models':self.send(200,{'status':MODEL_STATUS,'names':sorted(MODEL_ASSETS)})
+  elif self.path.startswith('/models/'):
+   key=urllib.parse.unquote(self.path[len('/models/'):])
+   if key in MODEL_ASSETS:self.send(200,MODEL_ASSETS[key],'model/gltf-binary')
+   else:self.send(404,{'error':'Model unavailable'})
   else:self.send(404,{'error':'Not found'})
  def do_POST(self):
   try:
@@ -370,4 +470,6 @@ class Handler(BaseHTTPRequestHandler):
      out=json.loads(json.dumps(view(g,i,code)))
    self.send(200,out)
   except (ValueError,TypeError,KeyError,IndexError) as e:self.send(400,{'error':str(e) or 'Недопустимое действие'})
-if __name__=='__main__':ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT','8000'))),Handler).serve_forever()
+if __name__=='__main__':
+ threading.Thread(target=load_models,daemon=True).start()
+ ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT','8000'))),Handler).serve_forever()

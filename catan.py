@@ -6,23 +6,50 @@ ROOMS={}; LOCK=threading.RLock()
 COST={'road':{'wood':1,'brick':1},'settle':{'wood':1,'brick':1,'sheep':1,'wheat':1},'city':{'wheat':2,'ore':3},'dev':{'sheep':1,'wheat':1,'ore':1}}
 def ck(x,m='Недопустимое действие'):
  if not x:raise ValueError(m)
+# Randomized balanced layouts: keep original tile inventory and graph.
+def balanced_layout(values,neighbors,conflict):
+ counts={x:values.count(x) for x in set(values)}
+ placed={}
+ def fill():
+  if len(placed)==len(neighbors):return True
+  # Most constrained unfilled hex first, randomize ties for variety.
+  options=[]
+  for i,adj in enumerate(neighbors):
+   if i in placed:continue
+   allowed=[x for x,n in counts.items() if n and all(not conflict(x,placed[j]) for j in adj if j in placed)]
+   if not allowed:return False
+   options.append((len(allowed),-sum(j in placed for j in adj),random.random(),i,allowed))
+  _,_,_,i,allowed=min(options)
+  random.shuffle(allowed)
+  for x in allowed:
+   placed[i]=x;counts[x]-=1
+   if fill():return True
+   counts[x]+=1;del placed[i]
+  return False
+ if not fill():raise RuntimeError('No valid randomized board layout')
+ return [placed[i] for i in range(len(neighbors))]
 def board():
- types=['wood']*4+['brick']*3+['sheep']*4+['wheat']*4+['ore']*3+['desert'];random.shuffle(types)
- nums=[2,3,3,4,4,5,5,6,6,8,8,9,9,10,10,11,11,12];random.shuffle(nums)
+ coords=[(q,r) for q in range(-2,3) for r in range(-2,3) if abs(q+r)<=2]
+ neighbors=[[j for j,(u,w) in enumerate(coords) if max(abs(q-u),abs(r-w),abs(q+r-u-w))==1] for q,r in coords]
+ types=balanced_layout(['wood']*4+['brick']*3+['sheep']*4+['wheat']*4+['ore']*3+['desert'],neighbors,lambda a,b:a==b)
+ desert=types.index('desert')
+ active=[i for i in range(len(coords)) if i!=desert]
+ active_index={i:j for j,i in enumerate(active)}
+ number_neighbors=[[active_index[j] for j in neighbors[i] if j in active_index] for i in active]
+ numbers=balanced_layout([2,3,3,4,4,5,5,6,6,8,8,9,9,10,10,11,11,12],number_neighbors,lambda a,b:a==b or (a in (6,8) and b in (6,8)))
+ nums={i:numbers[j] for j,i in enumerate(active)}
  t=[];v=[];e=[];vm={};em={}
- for q in range(-2,3):
-  for r in range(-2,3):
-   if abs(q+r)>2:continue
-   x=350+math.sqrt(3)*57*(q+r/2);y=295+85.5*r;res=types.pop();h={'x':x,'y':y,'res':res,'n':0 if res=='desert' else nums.pop(),'v':[]}
-   for k in range(6):
-    a=math.radians(30+60*k);xx=x+57*math.cos(a);yy=y+57*math.sin(a);key=(round(xx,3),round(yy,3))
-    if key not in vm:vm[key]=len(v);v.append({'x':xx,'y':yy,'p':None,'level':0,'tiles':[]})
-    j=vm[key];h['v'].append(j);v[j]['tiles'].append(len(t))
-   for k in range(6):
-    a,b=sorted((h['v'][k],h['v'][(k+1)%6]))
-    if (a,b) not in em:em[a,b]=len(e);e.append({'a':a,'b':b,'p':None,'count':0})
-    e[em[a,b]]['count']+=1
-   t.append(h)
+ for i,(q,r) in enumerate(coords):
+  x=350+math.sqrt(3)*57*(q+r/2);y=295+85.5*r;res=types[i];h={'x':x,'y':y,'res':res,'n':nums.get(i,0),'v':[]}
+  for k in range(6):
+   a=math.radians(30+60*k);xx=x+57*math.cos(a);yy=y+57*math.sin(a);key=(round(xx,3),round(yy,3))
+   if key not in vm:vm[key]=len(v);v.append({'x':xx,'y':yy,'p':None,'level':0,'tiles':[]})
+   j=vm[key];h['v'].append(j);v[j]['tiles'].append(len(t))
+  for k in range(6):
+   a,b=sorted((h['v'][k],h['v'][(k+1)%6]))
+   if (a,b) not in em:em[a,b]=len(e);e.append({'a':a,'b':b,'p':None,'count':0})
+   e[em[a,b]]['count']+=1
+  t.append(h)
  coast=[x for x in e if x['count']==1];coast.sort(key=lambda x:math.atan2((v[x['a']]['y']+v[x['b']]['y'])/2-295,(v[x['a']]['x']+v[x['b']]['x'])/2-350))
  ps=['any']*4+R[:];random.shuffle(ps);ports=[{'a':coast[i*3]['a'],'b':coast[i*3]['b'],'res':ps[i]} for i in range(9)]
  deck=['knight']*14+['vp']*5+['roads']*2+['plenty']*2+['monopoly']*2;random.shuffle(deck)
